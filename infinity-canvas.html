@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Basic Infinite Canvas</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            font-family: Arial, sans-serif;
+            background: #f5f5f5;
+        }
+        
+        #canvas {
+            background: white;
+            cursor: grab;
+            display: block;
+        }
+        
+        #canvas:active {
+            cursor: grabbing;
+        }
+        
+        .toolbar {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            background: white;
+            padding: 10px;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+            z-index: 100;
+        }
+        
+        .tool-button {
+            margin: 0 5px;
+            padding: 8px 12px;
+            border: 1px solid #ddd;
+            background: white;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        
+        .tool-button.active {
+            background: #007acc;
+            color: white;
+        }
+        
+        .info {
+            position: absolute;
+            bottom: 10px;
+            left: 10px;
+            background: rgba(0,0,0,0.8);
+            color: white;
+            padding: 8px 12px;
+            border-radius: 4px;
+            font-size: 12px;
+            z-index: 100;
+        }
+    </style>
+</head>
+<body>
+    <div class="toolbar">
+        <button class="tool-button active" data-tool="pan">Pan</button>
+        <button class="tool-button" data-tool="draw">Draw</button>
+        <button class="tool-button" data-tool="rectangle">Rectangle</button>
+    </div>
+    
+    <canvas id="canvas"></canvas>
+    
+    <div class="info">
+        <div>Zoom: <span id="zoom-level">100%</span></div>
+        <div>Position: <span id="position">0, 0</span></div>
+    </div>
+
+    <script>
+        class InfiniteCanvas {
+            constructor(canvasId) {
+                this.canvas = document.getElementById(canvasId);
+                this.ctx = this.canvas.getContext('2d');
+                
+                // Viewport state
+                this.viewport = {
+                    x: 0,      // Camera offset X
+                    y: 0,      // Camera offset Y
+                    zoom: 1    // Zoom level
+                };
+                
+                // Interaction state
+                this.isPanning = false;
+                this.isDrawing = false;
+                this.lastPanPoint = { x: 0, y: 0 };
+                this.currentTool = 'pan';
+                
+                // Drawing state
+                this.currentPath = [];
+                this.paths = [];
+                this.rectangles = [];
+                this.startPoint = null;
+                
+                this.setupCanvas();
+                this.setupEventListeners();
+                this.setupToolbar();
+                this.render();
+            }
+            
+            setupCanvas() {
+                this.resizeCanvas();
+                window.addEventListener('resize', () => this.resizeCanvas());
+            }
+            
+            resizeCanvas() {
+                this.canvas.width = window.innerWidth;
+                this.canvas.height = window.innerHeight;
+                this.render();
+            }
+            
+            setupEventListeners() {
+                // Mouse events
+                this.canvas.addEventListener('mousedown', (e) => this.onMouseDown(e));
+                this.canvas.addEventListener('mousemove', (e) => this.onMouseMove(e));
+                this.canvas.addEventListener('mouseup', (e) => this.onMouseUp(e));
+                
+                // Zoom with mouse wheel
+                this.canvas.addEventListener('wheel', (e) => this.onWheel(e));
+                
+                // Prevent context menu
+                this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+            }
+            
+            setupToolbar() {
+                const buttons = document.querySelectorAll('.tool-button');
+                buttons.forEach(button => {
+                    button.addEventListener('click', (e) => {
+                        // Remove active class from all buttons
+                        buttons.forEach(b => b.classList.remove('active'));
+                        // Add active class to clicked button
+                        button.classList.add('active');
+                        // Set current tool
+                        this.currentTool = button.dataset.tool;
+                    });
+                });
+            }
+            
+            // Convert screen coordinates to world coordinates
+            screenToWorld(screenX, screenY) {
+                return {
+                    x: (screenX - this.viewport.x) / this.viewport.zoom,
+                    y: (screenY - this.viewport.y) / this.viewport.zoom
+                };
+            }
+            
+            // Convert world coordinates to screen coordinates
+            worldToScreen(worldX, worldY) {
+                return {
+                    x: worldX * this.viewport.zoom + this.viewport.x,
+                    y: worldY * this.viewport.zoom + this.viewport.y
+                };
+            }
+            
+            onMouseDown(e) {
+                const rect = this.canvas.getBoundingClientRect();
+                const screenX = e.clientX - rect.left;
+                const screenY = e.clientY - rect.top;
+                const worldPos = this.screenToWorld(screenX, screenY);
+                
+                if (this.currentTool === 'pan') {
+                    this.isPanning = true;
+                    this.lastPanPoint = { x: screenX, y: screenY };
+                    this.canvas.style.cursor = 'grabbing';
+                } else if (this.currentTool === 'draw') {
+                    this.isDrawing = true;
+                    this.currentPath = [worldPos];
+                } else if (this.currentTool === 'rectangle') {
+                    this.isDrawing = true;
+                    this.startPoint = worldPos;
+                }
+            }
+            
+            onMouseMove(e) {
+                const rect = this.canvas.getBoundingClientRect();
+                const screenX = e.clientX - rect.left;
+                const screenY = e.clientY - rect.top;
+                const worldPos = this.screenToWorld(screenX, screenY);
+                
+                if (this.isPanning) {
+                    // Calculate pan delta
+                    const deltaX = screenX - this.lastPanPoint.x;
+                    const deltaY = screenY - this.lastPanPoint.y;
+                    
+                    // Update viewport
+                    this.viewport.x += deltaX;
+                    this.viewport.y += deltaY;
+                    
+                    // Update last pan point
+                    this.lastPanPoint = { x: screenX, y: screenY };
+                    
+                    // Re-render
+                    this.render();
+                    this.updateInfo();
+                } else if (this.isDrawing && this.currentTool === 'draw') {
+                    this.currentPath.push(worldPos);
+                    this.render();
+                } else if (this.isDrawing && this.currentTool === 'rectangle') {
+                    // Show preview rectangle while dragging
+                    this.render();
+                    this.drawRectanglePreview(this.startPoint, worldPos);
+                }
+            }
+            
+            onMouseUp(e) {
+                if (this.isPanning) {
+                    this.isPanning = false;
+                    this.canvas.style.cursor = 'grab';
+                } else if (this.isDrawing) {
+                    if (this.currentTool === 'draw' && this.currentPath.length > 0) {
+                        this.paths.push([...this.currentPath]);
+                        this.currentPath = [];
+                    } else if (this.currentTool === 'rectangle' && this.startPoint) {
+                        const rect = this.canvas.getBoundingClientRect();
+                        const screenX = e.clientX - rect.left;
+                        const screenY = e.clientY - rect.top;
+                        const endPoint = this.screenToWorld(screenX, screenY);
+                        
+                        this.rectangles.push({
+                            x: Math.min(this.startPoint.x, endPoint.x),
+                            y: Math.min(this.startPoint.y, endPoint.y),
+                            width: Math.abs(endPoint.x - this.startPoint.x),
+                            height: Math.abs(endPoint.y - this.startPoint.y)
+                        });
+                        this.startPoint = null;
+                    }
+                    this.isDrawing = false;
+                    this.render();
+                }
+            }
+            
+            onWheel(e) {
+                e.preventDefault();
+                
+                const rect = this.canvas.getBoundingClientRect();
+                const mouseX = e.clientX - rect.left;
+                const mouseY = e.clientY - rect.top;
+                
+                // Get world position before zoom
+                const worldPos = this.screenToWorld(mouseX, mouseY);
+                
+                // Calculate zoom factor
+                const zoomFactor = e.deltaY > 0 ? 0.9 : 1.1;
+                const newZoom = Math.max(0.1, Math.min(5, this.viewport.zoom * zoomFactor));
+                
+                // Update viewport to zoom towards mouse position
+                this.viewport.x = mouseX - worldPos.x * newZoom;
+                this.viewport.y = mouseY - worldPos.y * newZoom;
+                this.viewport.zoom = newZoom;
+                
+                this.render();
+                this.updateInfo();
+            }
+            
+            render() {
+                // Clear canvas
+                this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+                
+                // Save context
+                this.ctx.save();
+                
+                // Apply viewport transformation
+                this.ctx.translate(this.viewport.x, this.viewport.y);
+                this.ctx.scale(this.viewport.zoom, this.viewport.zoom);
+                
+                // Draw grid
+                this.drawGrid();
+                
+                // Draw saved paths
+                this.ctx.strokeStyle = '#333';
+                this.ctx.lineWidth = 2 / this.viewport.zoom;
+                this.paths.forEach(path => this.drawPath(path));
+                
+                // Draw rectangles
+                this.ctx.strokeStyle = '#007acc';
+                this.ctx.fillStyle = 'rgba(0, 122, 204, 0.1)';
+                this.rectangles.forEach(rect => this.drawRectangle(rect));
+                
+                // Draw current path being drawn
+                if (this.currentPath.length > 0) {
+                    this.ctx.strokeStyle = '#ff6b6b';
+                    this.drawPath(this.currentPath);
+                }
+                
+                // Restore context
+                this.ctx.restore();
+            }
+            
+            drawGrid() {
+                const gridSize = 50;
+                const startX = Math.floor(-this.viewport.x / this.viewport.zoom / gridSize) * gridSize;
+                const startY = Math.floor(-this.viewport.y / this.viewport.zoom / gridSize) * gridSize;
+                const endX = startX + (this.canvas.width / this.viewport.zoom) + gridSize;
+                const endY = startY + (this.canvas.height / this.viewport.zoom) + gridSize;
+                
+                this.ctx.strokeStyle = '#e0e0e0';
+                this.ctx.lineWidth = 1 / this.viewport.zoom;
+                this.ctx.beginPath();
+                
+                // Vertical lines
+                for (let x = startX; x < endX; x += gridSize) {
+                    this.ctx.moveTo(x, startY);
+                    this.ctx.lineTo(x, endY);
+                }
+                
+                // Horizontal lines
+                for (let y = startY; y < endY; y += gridSize) {
+                    this.ctx.moveTo(startX, y);
+                    this.ctx.lineTo(endX, y);
+                }
+                
+                this.ctx.stroke();
+            }
+            
+            drawPath(path) {
+                if (path.length < 2) return;
+                
+                this.ctx.beginPath();
+                this.ctx.moveTo(path[0].x, path[0].y);
+                
+                for (let i = 1; i < path.length; i++) {
+                    this.ctx.lineTo(path[i].x, path[i].y);
+                }
+                
+                this.ctx.stroke();
+            }
+            
+            drawRectangle(rect) {
+                this.ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+                this.ctx.strokeRect(rect.x, rect.y, rect.width, rect.height);
+            }
+            
+            drawRectanglePreview(start, end) {
+                this.ctx.save();
+                this.ctx.translate(this.viewport.x, this.viewport.y);
+                this.ctx.scale(this.viewport.zoom, this.viewport.zoom);
+                
+                this.ctx.strokeStyle = 'rgba(0, 122, 204, 0.8)';
+                this.ctx.fillStyle = 'rgba(0, 122, 204, 0.1)';
+                this.ctx.lineWidth = 2 / this.viewport.zoom;
+                this.ctx.setLineDash([5 / this.viewport.zoom, 5 / this.viewport.zoom]);
+                
+                const x = Math.min(start.x, end.x);
+                const y = Math.min(start.y, end.y);
+                const width = Math.abs(end.x - start.x);
+                const height = Math.abs(end.y - start.y);
+                
+                this.ctx.fillRect(x, y, width, height);
+                this.ctx.strokeRect(x, y, width, height);
+                
+                this.ctx.setLineDash([]);
+                this.ctx.restore();
+            }
+            
+            updateInfo() {
+                document.getElementById('zoom-level').textContent = Math.round(this.viewport.zoom * 100) + '%';
+                document.getElementById('position').textContent = 
+                    `${Math.round(-this.viewport.x)}, ${Math.round(-this.viewport.y)}`;
+            }
+        }
+        
+        // Initialize the infinite canvas
+        const canvas = new InfiniteCanvas('canvas');
+    </script>
+</body>
+</html>
